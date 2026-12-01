@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
 
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
 
@@ -27,8 +28,8 @@ jobs:
       - name: 安装依赖
         run: |
           python -m pip install --upgrade pip
-          # Core: pycozo client + cozo-embedded (Rust backend) + LSVJ Lark parser
-          pip install "pycozo[embedded]" pyyaml pydantic watchfiles lark
+          # Core: pycozo client + cozo-embedded (Rust backend) + pandas + LSVJ Lark parser
+          pip install "pycozo[embedded,pandas]" pyyaml pydantic watchfiles lark
           pip install pytest pytest-cov ruff
 
       - name: Ruff 语法检查
@@ -36,14 +37,14 @@ jobs:
           ruff check src/ tests/ || true
 
       - name: 运行 pytest（公共 CI 子集）
-        # 公共仓库 CI 仅运行不依赖 cozo_embedded 后端 + 不依赖私有 memory/entities/
-        # 种子的测试（cozo 在 GitHub Linux runner 上 ABI 偶发 segfault；entities
-        # 目录是作者私有 KG 的 dump，已在公开 release 中 anonymise 抽走）。完整套件
-        # 在已配置 cozo + entities seed 的开发机上仍可跑。
+        # 公共仓库 CI 仅运行不依赖私有 memory/entities/ 种子的测试；
+        # 含 Layer 2.5 SystemOneObjectiveGate、10 条 L1 误报收窄、LSVJ 与 gateway hook 测试。
         run: |
           pytest tests/lsvj/ \
                  tests/test_scallop_sidecar.py \
                  tests/test_gateway_hook.py \
+                 tests/test_systemone_gate.py \
+                 tests/test_l1_false_positives_10.py \
                  -v --tb=short
 
       - name: Schema 完整性检查
