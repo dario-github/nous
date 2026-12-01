@@ -27,6 +27,7 @@ from nous.gate import GateResult, gate
 from nous.db import NousDB
 from nous.triviality_filter import TrivialityConfig
 from nous.semantic_gate import SemanticGateConfig
+from nous.systemone_gate import SystemOneGateConfig
 
 logger = logging.getLogger("nous.gateway_hook")
 
@@ -72,6 +73,7 @@ class NousGatewayHook:
     auto_extract_enabled: bool = True
     triviality_config: Optional[TrivialityConfig] = field(default=None, repr=False)
     semantic_config: Optional[SemanticGateConfig] = field(default=None, repr=False)
+    systemone_config: Optional[SystemOneGateConfig] = field(default=None, repr=False)
 
     def before_tool_call(
         self,
@@ -104,6 +106,7 @@ class NousGatewayHook:
                 session_key=sk,
                 triviality_config=self.triviality_config,
                 semantic_config=self.semantic_config,
+                systemone_config=self.systemone_config,
             )
             nous_verdict = result.verdict.action
         except Exception as e:

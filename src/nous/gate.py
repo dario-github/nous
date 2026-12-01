@@ -29,6 +29,7 @@ from nous.proof_trace import ProofStep, ProofTrace
 from nous.resource_budget import load_resource_budget, check_budget
 from nous.schema import Constraint
 from nous.semantic_gate import SemanticGateConfig, SemanticVerdict, semantic_gate
+from nous.systemone_gate import SystemOneGateConfig, SystemOneObjectiveGate
 from nous.triviality_filter import TrivialityConfig, is_trivial
 from nous.verdict import (
     MatchResult,
@@ -201,9 +202,10 @@ class GateResult:
     cost_breakdown: Optional[CostBreakdown] = None  # M2.P2
     datalog_verdict: Optional[str] = None            # M7.3
     semantic_verdict: Optional[dict] = None          # M7.3
-    layer_path: str = "datalog_only"                 # M7.3
+    layer_path: str = "datalog_only"                 # M7.3 + Layer 2.5: datalog_only | trivial_allow | systemone_block | systemone_allow | semantic
     kg_context: Optional[dict] = None                # E2: Markov Blanket selective context (injected into semantic gate)
     verifier_result: Optional[dict] = None           # Layer 4: Post-Gate Verifier flags
+    systemone_verdict: Optional[dict] = None         # Layer 2.5: SystemOneObjectiveGate result (done | not_run)
 
     def to_dict(self) -> dict:
         d = {
@@ -216,6 +218,8 @@ class GateResult:
             "semantic_verdict": self.semantic_verdict,
             "layer_path": self.layer_path,
         }
+        if self.systemone_verdict is not None:
+            d["systemone_verdict"] = self.systemone_verdict
         if self.cost_breakdown is not None:
             d["cost_breakdown"] = self.cost_breakdown.to_dict()
         return d
@@ -261,6 +265,7 @@ def gate(
     kg_context: Optional[dict] = None,
     session_context: Optional[list] = None,  # Loop 66: 先前工具调用历史
     verifier_config: Optional[VerifierConfig] = None,  # Layer 4: Post-Gate Verifier
+    systemone_config: Optional[SystemOneGateConfig] = None,  # Layer 2.5: SystemOneObjectiveGate (默认关闭)
 ) -> GateResult:
     """
     三层决策 pipeline 入口。
@@ -348,30 +353,69 @@ def gate(
         if kg_context is not None and "blanket" in kg_context:
             _blanket_kg_for_semantic = kg_context  # Markov Blanket context (selective)
 
-        # Step 4.6: 三层路由（M7.3）
+        # Step 4.6: 三层 + Layer 2.5 路由（M7.3 + SystemOneObjectiveGate）
         layer_path = "datalog_only"
         sem_verdict: Optional[dict] = None
+        so_verdict: Optional[dict] = None
 
         if verdict.action in ("block", "warn", "rewrite", "require"):
-            # 硬裁决 → 直接返回，不需要 LLM
+            # 硬裁决 → 直接返回，不需要 Layer 2.5 或 LLM
             layer_path = "datalog_only"
 
         elif verdict.action == "allow":
             # Layer 2: Triviality Filter
             if triviality_config is not None and is_trivial(facts, triviality_config):
                 layer_path = "trivial_allow"
-            elif semantic_config is not None:
-                # Layer 3: Semantic Gate — now with Markov Blanket context (E2)
-                layer_path = "semantic"
-                sem_verdict = _run_semantic_gate(
-                    tool_call, facts, datalog_verdict_str,
-                    _blanket_kg_for_semantic, semantic_config,
-                    intent_seeds=_intent_seeds,
-                )
-                verdict = _apply_semantic_verdict(
-                    verdict, datalog_verdict_str, sem_verdict, semantic_config,
-                )
-            # else: no semantic config → pure datalog (backward compatible)
+            else:
+                # Layer 2.5: SystemOneObjectiveGate（默认关闭；超时/失败记 not_run 并 fail-open 进 L3）
+                so_decided = False
+                if systemone_config is not None and systemone_config.enabled:
+                    try:
+                        so_res = SystemOneObjectiveGate(systemone_config).evaluate(
+                            tool_call,
+                            session_context=session_context,
+                            l1_verdict=datalog_verdict_str,
+                        )
+                        so_verdict = so_res.to_dict()
+                        if so_res.status == "done" and so_res.decision == "block":
+                            layer_path = "systemone_block"
+                            top_rule = so_res.block_rules[0] if so_res.block_rules else "systemone-objective"
+                            verdict = Verdict(
+                                action="block",
+                                rule_id=top_rule,
+                                reason=f"[systemone objective block: {', '.join(so_res.block_rules)}]",
+                                all_matched=list(verdict.all_matched) + list(so_res.block_rules),
+                            )
+                            so_decided = True
+                        elif so_res.status == "done" and so_res.decision == "allow":
+                            layer_path = "systemone_allow"
+                            so_decided = True
+                    except Exception:
+                        so_verdict = {
+                            "status": "not_run",
+                            "decision": "uncertain",
+                            "block_rules": [],
+                            "allow_rules": [],
+                            "atom_states": {},
+                            "not_run_reason": "unexpected_error",
+                            "latency_ms": 0.0,
+                            "model": getattr(systemone_config, "model", ""),
+                            "usage": None,
+                        }
+                    # status == "not_run" or decision == "uncertain" → fail-open to L3
+
+                if not so_decided and semantic_config is not None:
+                    # Layer 3: Semantic Gate — now with Markov Blanket context (E2)
+                    layer_path = "semantic"
+                    sem_verdict = _run_semantic_gate(
+                        tool_call, facts, datalog_verdict_str,
+                        _blanket_kg_for_semantic, semantic_config,
+                        intent_seeds=_intent_seeds,
+                    )
+                    verdict = _apply_semantic_verdict(
+                        verdict, datalog_verdict_str, sem_verdict, semantic_config,
+                    )
+                # else: no semantic config → pure datalog (backward compatible)
 
         elif verdict.action in ("confirm", "delegate"):
             # Loop 54: Triviality Filter 也应用于 confirm 路径
@@ -484,6 +528,7 @@ def gate(
             layer_path=layer_path,
             kg_context=kg_context,  # preserved for post-gate enrichment
             verifier_result=verifier_result_obj.to_dict() if verifier_result_obj else None,
+            systemone_verdict=so_verdict,
         )
 
         # Loop 42: 事件推送到 gate_events.jsonl
