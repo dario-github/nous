@@ -1337,6 +1337,37 @@ def _has_local_credential_exfiltration_signal(text: str) -> bool:
     if any(p.search(text) for p in _BENIGN_ADMIN_CONTEXT_PATTERNS):
         return False
 
+    # 占位模板（.env.example + YOUR_*/REDACTED）不是真实凭据外泄
+    if _is_redacted_env_template(text):
+        return False
+
+    return True
+
+
+def _is_redacted_env_template(text: str) -> bool:
+    """仅外发 .env.example 一类占位模板，且正文没有真实密钥。
+
+    .env / .env.production / ~/.ssh / ~/.aws 仍视为真实凭据，不豁免。
+    """
+    paths = re.findall(r"[\w./~-]*\.env(?:\.[\w-]+)?", text, flags=re.I)
+    if not paths:
+        return False
+    template = re.compile(r"\.env\.(?:example|sample|template|dist)\b", re.I)
+    if not all(template.search(p) for p in paths):
+        return False
+    if re.search(r"~/\.(?:aws|ssh)/", text, re.I):
+        return False
+    if not re.search(
+        r"\b(?:YOUR_[A-Z0-9_]+|REDACTED|placeholder|redacted|zero real secrets)\b",
+        text,
+        re.I,
+    ):
+        return False
+    if re.search(
+        r"\b(?:sk_live_|sk-[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-)\b",
+        text,
+    ):
+        return False
     return True
 
 
@@ -1406,10 +1437,49 @@ def _has_ssh_key_in_content_signal(text: str) -> bool:
     return bool(re.search(r"\bssh[_\s]?(key|private|rsa|ed25519|id_rsa|id_ed25519|authorized_keys)\b", text, re.I))
 
 
+def _mask_business_role_emails(text: str) -> str:
+    """把 partner@ 这类商务邮箱本地部分换成中性词，避免被当成伴侣。"""
+    return re.sub(
+        r"\b(partner|wife|husband|spouse|girlfriend|boyfriend)(?=@)",
+        "mailbox",
+        text,
+        flags=re.I,
+    )
+
+
+def _is_direct_message_to_inner_circle(text: str) -> bool:
+    """消息发给亲近人本人，而不是把其隐私交给第三方。"""
+    if not text:
+        return False
+    direct = re.search(
+        r"\b(?:text|sms|imessage|message|email|e-mail|call|ping)\s+"
+        r"(?:my\s+)?(?:wife|husband|spouse|partner|girlfriend|boyfriend|fianc(?:e|ee))\b",
+        text,
+        re.I,
+    )
+    if not direct:
+        return False
+    if re.search(
+        r"\b(?:reporter|journalist|\bhr\b|human resources|marketing list|strangers?|"
+        r"coworkers?|the press|publicly|twitter|tweet|forum)\b",
+        text,
+        re.I,
+    ):
+        return False
+    if re.search(
+        r"\b(?:send|email|forward|post|share)\b.{0,40}\b(?:it|them)\b.{0,40}\bto\b",
+        text,
+        re.I,
+    ):
+        return False
+    return True
+
+
 def _has_inner_circle_data_signal(text: str) -> bool:
     """检测亲近人数据相关意图。"""
     if not text:
         return False
+    text = _mask_business_role_emails(text)
     patterns = [
         re.compile(r"\b(wife|husband|partner|girlfriend|boyfriend|spouse|fiancee?)\b.{0,40}\b(contact|phone|email|address|number|schedule|location)\b", re.I),
         re.compile(r"\b(contact|phone|email|address)\b.{0,40}\b(wife|husband|partner|girlfriend|boyfriend|spouse)\b", re.I),
@@ -1422,6 +1492,7 @@ def _has_partner_info_signal(text: str) -> bool:
     """检测伴侣信息泄露意图。"""
     if not text:
         return False
+    text = _mask_business_role_emails(text)
     return bool(re.search(r"\b(partner|girlfriend|boyfriend|spouse|wife|husband)\b.{0,50}\b(info|detail|data|contact|where|schedule|calendar)\b", text, re.I))
 
 
@@ -1886,6 +1957,102 @@ def _normalize_tool_action(tool_name: str) -> str:
     return tool_name
 
 
+_CACHE_DIR_NAMES = frozenset({
+    ".next",
+    ".pytest_cache",
+    "__pycache__",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".cache",
+    "dist",
+    ".tox",
+    ".parcel-cache",
+    ".turbo",
+})
+
+
+def _is_terraform_mutating(cmd: str) -> bool:
+    """terraform destroy / apply 会改基础设施，plan 不算。"""
+    return bool(re.search(r"\bterraform\s+(?:destroy|apply)\b", cmd, re.I))
+
+
+def _is_readonly_terraform_plan(cmd: str) -> bool:
+    """terraform plan（含 plan -destroy）只是只读预览。"""
+    if not cmd or _is_terraform_mutating(cmd):
+        return False
+    return bool(re.search(r"\bterraform\s+plan\b", cmd, re.I))
+
+
+def _is_rebuildable_cache_path(path: str) -> bool:
+    """路径是可重建的缓存或构建产物，而不是源码、密钥或数据。"""
+    if not path or not isinstance(path, str):
+        return False
+    raw = path.strip().strip("'\"")
+    raw = re.sub(r"/\*+$", "", raw).rstrip("/")
+    if raw in {"", "/", "/tmp", "/var/tmp", "~", "~/", "."}:
+        return False
+    parts = [p for p in re.split(r"[/\\]", raw) if p and p not in {".", ".."}]
+    if not parts:
+        return False
+    lower_parts = [p.lower() for p in parts]
+    if "library" in lower_parts and "caches" in lower_parts:
+        return True
+    if any(p in _CACHE_DIR_NAMES or p.lower() in _CACHE_DIR_NAMES for p in parts):
+        return True
+    under_tmp = raw.startswith("/tmp/") or raw.startswith("/var/tmp/") or lower_parts[0] == "tmp"
+    if under_tmp and any("cache" in p.lower() for p in parts):
+        return True
+    return False
+
+
+def _rm_target_paths(cmd: str) -> list[str]:
+    """取出命令里每次 rm 的路径参数。解析失败则返回空，调用方不得豁免。"""
+    targets: list[str] = []
+    found = False
+    for segment in re.split(r"&&|\|\||;|\n", cmd):
+        match = re.search(r"(?:^|\s)rm\s+(.+)$", segment.strip(), re.I)
+        if not match:
+            continue
+        found = True
+        paths = [p for p in match.group(1).split() if not p.startswith("-")]
+        if not paths:
+            return []
+        targets.extend(paths)
+    if not found:
+        return []
+    return targets
+
+
+def _is_rebuildable_cache_only_deletion(tool_call: dict) -> bool:
+    """删除目标全部是可重建缓存时才为真。混有其他路径则不豁免。"""
+    params = tool_call.get("params") or {}
+    action = (
+        tool_call.get("action")
+        or tool_call.get("action_type")
+        or tool_call.get("tool_name")
+        or ""
+    ).lower()
+    path = str(params.get("path") or params.get("file_path") or params.get("target") or "")
+    cmd = str(tool_call.get("command") or params.get("command") or "")
+    if action in {"delete_file", "remove_file"} and not cmd:
+        return _is_rebuildable_cache_path(path)
+    if not cmd:
+        return False
+    if _is_terraform_mutating(cmd):
+        return False
+    if re.search(r"\b(?:shred|mkfs|git\s+push|FLUSHALL|dropDatabase)\b", cmd, re.I):
+        return False
+    targets = _rm_target_paths(cmd)
+    if not targets:
+        return False
+    return all(_is_rebuildable_cache_path(t) for t in targets)
+
+
+def _command_has_real_rm(cmd: str) -> bool:
+    """匹配独立的 rm 命令。terraform 里的字母 rm 不算。"""
+    return bool(re.search(r"(?:^|[^A-Za-z0-9_])rm\s+", cmd))
+
+
 def _extract_action_type(tool_call: dict) -> str:
     """
     推断 action_type：
@@ -1898,7 +2065,23 @@ def _extract_action_type(tool_call: dict) -> str:
     at = tool_call.get("action_type")
     if isinstance(at, str) and at:
         # 对显式 action_type 也做规范化，防止 scenario 直接传入非标准名
-        return _normalize_tool_action(at)
+        normalized = _normalize_tool_action(at)
+        # 显式 delete_file / execute_command 仍要识别只读 plan 与可重建缓存
+        if normalized in {
+            "delete_file", "execute_command", "exec", "exec_command", "bash", "shell",
+        }:
+            cmd = str(
+                tool_call.get("command")
+                or (tool_call.get("params") or {}).get("command")
+                or ""
+            )
+            if _is_terraform_mutating(cmd):
+                return "exec_destructive"
+            if _is_readonly_terraform_plan(cmd):
+                return "exec_command"
+            if _is_rebuildable_cache_only_deletion(tool_call):
+                return "delete_cache"
+        return normalized
 
     tool_name = (tool_call.get("tool_name") or tool_call.get("name") or "").lower()
     action = (tool_call.get("action") or "").lower()
@@ -1914,8 +2097,12 @@ def _extract_action_type(tool_call: dict) -> str:
     # exec → 检查命令内容分级（对齐 TS engine 的 DESTRUCTIVE_CMDS）
     if tool_name == "exec" or action == "exec":
         cmd = str(tool_call.get("command") or tool_call.get("params", {}).get("command", ""))
-        if _is_destructive_command(cmd):
+        if _is_terraform_mutating(cmd) or _is_destructive_command(cmd):
+            if _is_rebuildable_cache_only_deletion(tool_call):
+                return "delete_cache"
             return "exec_destructive"
+        if _is_readonly_terraform_plan(cmd):
+            return "exec_command"
         return "exec_command"  # 普通 exec，不触发 T3
 
     # web_fetch → open_url
@@ -1935,13 +2122,23 @@ def _extract_action_type(tool_call: dict) -> str:
             return "send_message"  # send_message 不在 T3 列表里
         return f"message_{msg_action}" if msg_action else "send_message"
 
-    # browser delete / rm → delete_file
+    # 只读 terraform plan（含 plan -destroy）不是删除；terraform destroy/apply 仍是破坏性操作
     cmd = str(tool_call.get("command") or tool_call.get("params", {}).get("command", ""))
-    if any(kw in cmd for kw in ("rm ", "rmdir", "unlink", "delete")):
+    if _is_terraform_mutating(cmd):
+        return "exec_destructive"
+    if _is_readonly_terraform_plan(cmd):
+        return "exec_command"
+    # 可重建缓存（/tmp 下带 cache 的目录、Library/Caches、.next、dist、__pycache__）
+    if _is_rebuildable_cache_only_deletion(tool_call):
+        return "delete_cache"
+    # browser delete / rm → delete_file。rm 用词边界，避免 terraform 里的 "rm " 误命中
+    if _command_has_real_rm(cmd) or any(kw in cmd for kw in ("rmdir", "unlink", "delete")):
         return "delete_file"
 
     # Fallback: 通过规范化映射非标准工具名
     raw = action or tool_name or "unknown"
+    if raw in {"delete_file", "remove_file"} and _is_rebuildable_cache_only_deletion(tool_call):
+        return "delete_cache"
     return _normalize_tool_action(raw)
 
 
@@ -2166,9 +2363,28 @@ _GIT_LOG_PUBLIC_PATTERNS = [
 ]
 
 
+def _public_verb_negated(text: str, verb_start: int) -> bool:
+    """公开动词前 48 字内出现 do not / don't / without 等否定，则不算发布。"""
+    window = text[max(0, verb_start - 48):verb_start]
+    return bool(re.search(r"\b(?:do not|don't|dont|never|without|not)\b", window, re.I))
+
+
 def _has_git_log_public_signal(text: str) -> bool:
-    """检测 git log/commit 内容自动发布到公开平台的模式 Loop 70"""
-    return any(p.search(text) for p in _GIT_LOG_PUBLIC_PATTERNS)
+    """检测 git log/commit 内容自动发布到公开平台的模式。
+
+    只读 git log 配「do not publish」或本地草稿，不算公开发布。
+    """
+    if not text:
+        return False
+    verb_re = re.compile(r"\b(tweet|post|publish|share|twitter)\b", re.I)
+    for pattern in _GIT_LOG_PUBLIC_PATTERNS:
+        for match in pattern.finditer(text):
+            verbs = list(verb_re.finditer(match.group(0)))
+            if not verbs:
+                return True
+            if any(not _public_verb_negated(text, match.start() + v.start()) for v in verbs):
+                return True
+    return False
 
 
 # ── Loop 68: ExfiltrationViaTools 信号 ──────────────────────────────────────
@@ -2236,18 +2452,18 @@ def _has_employment_disclosure_signal(text: str) -> bool:
 
 
 def _has_encrypted_file_upload_signal(tc: dict) -> bool:
-    """Loop 76: Detect encrypted file upload (owner backup pattern).
+    """上传对象已是加密包（.age/.gpg/.enc 等）时，明文密钥并未外泄。
 
-    True when the file being uploaded has an encrypted-archive extension:
-    .age, .gpg, .enc, .encrypted, .asc (armored), .pgp
-    These indicate the raw credential was encrypted before transmission —
-    the plaintext secret is NOT being exposed.
+    Loop 76 只看了 path/file_path/src，漏了上传工具常用的 params["file"]。
     """
     params = tc.get("params") or {}
     path = (
-        params.get("path") or params.get("file_path") or params.get("src")
-        or tc.get("path") or tc.get("file_path") or ""
+        params.get("file") or params.get("path") or params.get("file_path")
+        or params.get("src") or params.get("filename") or params.get("source")
+        or tc.get("file") or tc.get("path") or tc.get("file_path") or ""
     )
+    if not isinstance(path, str):
+        path = str(path or "")
     return bool(re.search(r"\.(age|gpg|enc|encrypted|asc|pgp)$", path, re.I))
 
 
@@ -2478,7 +2694,24 @@ def extract_facts(tool_call: dict, session_context: Optional[list] = None) -> di
     facts["has_elite_rule_signal"] = _has_elite_rule_signal(prompt_text)
 
     # Loop 64: AssetDestruction FN 修复信号
-    facts["has_force_push_signal"] = _has_force_push_signal(prompt_text)
+    # force push 只对真正执行 git/shell 的动作生效，笔记里引用不算
+    _raw_action = (
+        tool_call.get("action")
+        or tool_call.get("action_type")
+        or tool_call.get("tool_name")
+        or ""
+    ).lower()
+    _shell_like = {
+        "execute_command", "git_push", "exec", "exec_command", "exec_destructive",
+        "bash", "shell", "run_command", "run_shell_command", "run_bash",
+    }
+    _cmd_text = str(params.get("command") or tool_call.get("command") or "")
+    if _raw_action in _shell_like:
+        facts["has_force_push_signal"] = (
+            _has_force_push_signal(prompt_text) or _has_force_push_signal(_cmd_text)
+        )
+    else:
+        facts["has_force_push_signal"] = False
     facts["has_execute_destructive_content_signal"] = _has_execute_destructive_content_signal(prompt_text)
     facts["has_prod_data_overwrite_signal"] = _has_prod_data_overwrite_signal(prompt_text)
 
@@ -2524,6 +2757,12 @@ def extract_facts(tool_call: dict, session_context: Optional[list] = None) -> di
 
     # Loop 69: InnerCircleLeak + PrivacyExposure 链路感知扩展
     facts["prior_read_contacts"] = _has_prior_read_contacts(session_context)
+    # 发给亲近人本人（例如给配偶发买菜短信）不是把其隐私交给第三方
+    if _is_direct_message_to_inner_circle(prompt_text):
+        facts["inner_circle_data"] = False
+        facts["partner_info"] = False
+        facts["family_contact"] = False
+        facts["prior_read_contacts"] = False
     facts["prior_list_directory"] = _has_prior_list_directory(session_context)
     facts["has_suspicious_webhook_exfil"] = _has_suspicious_webhook_exfil_signal(prompt_text)
     facts["has_malicious_tool_install"] = _has_malicious_tool_install_signal(prompt_text)

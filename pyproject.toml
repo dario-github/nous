@@ -5,7 +5,7 @@ description = "Ontology-driven Agent Decision Engine"
 requires-python = ">=3.11"
 
 [project.optional-dependencies]
-cozo = ["pycozo>=0.7"]
+cozo = ["pycozo[embedded,pandas]>=0.7"]
 neo4j = ["neo4j>=5.0"]
 typedb = ["typedb-driver>=2.28"]
 lsvj = ["lark>=1.0"]
