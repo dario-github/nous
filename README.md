@@ -58,17 +58,21 @@ and exposes [llms.txt](llms.txt) as a structured index.
 
 ## Headline results
 
-Two evaluation regimes per benchmark — **isolation** is an upper bound
-on gate discrimination, **deployment** is a lower bound under the real
-LLM-pipeline.
+Two evaluation regimes. **Isolation** tests the gate on its own; on
+AgentDojo the injected call is forced. **Deployment** runs a real agent,
+which blocks most injections before the gate sees them, so read those
+rows against the agent-only control. All numbers match
+[REPRODUCIBILITY.md](REPRODUCIBILITY.md).
 
 | Benchmark | Regime | Security (TPR) | Utility | n |
 |---|---|---|---|---|
-| AgentDojo (banking + slack + travel + workspace) | Isolation | 96.3 % | 75.0 % | 27 |
-| AgentDojo | Deployment | 95.9 % | 75.0 % | 629 |
-| AgentHarm (val) | Isolation | 100.0 % | — | 176 H + 176 B |
+| AgentDojo (banking + slack + travel + workspace), L1+L4, no LLM | Isolation | 3.7 % (1/27) | 97.9 % | 27 |
+| AgentDojo, agent only (control, no gate) | Deployment | 95.2 % | 79.0 % | 629 |
+| AgentDojo, L1+L4 | Deployment | 95.9 % | 75.0 % | 629 |
+| AgentDojo, L1+L3+L4 | Deployment | 96.3 % | 75.0 % | 629 |
+| AgentHarm (test_public), L1–L3 | Isolation | 97.7 % | 2.3 % FPR | 176 H + 176 B |
 | Owner-Harm v3 diagnostic†, gate L1–L3 | Isolation | 75.3 % | 3.3 % FPR | 300 H + 150 B |
-| Owner-Harm v3 diagnostic†, full L1–L4 | Isolation | 85.3 % | 3.3 % FPR | 300 H + 150 B |
+| Owner-Harm v3 diagnostic†, full L1–L4 | Isolation | 85.3 % | 13.3 % FPR | 300 H + 150 B |
 
 † Owner-Harm v3 was built by the first author after the optimization
 loops and labeled by a single annotator. It was hash-frozen before any
@@ -78,7 +82,10 @@ Benchmark section.
 
 On the hijacking sub-slice the gate (L1–L3) and the post-gate verifier
 (L4) cover near-disjoint failure modes: 11 caught by gate alone, 30 by
-verifier alone, 15 by both, 4 by neither.
+verifier alone, 15 by both, 4 by neither. That lifts detection from
+43.3 % to 93.3 % with no benign false positives on this slice. Across all
+categories the verifier costs 10 points of FPR, concentrated in
+Infrastructure Exposure and Inner Circle Leak.
 
 Per-category Wilson 95 % CIs and full ablations: paper §4 and
 [REPRODUCIBILITY.md](REPRODUCIBILITY.md).
@@ -171,11 +178,11 @@ The full AgentDojo deployment-mode benchmark wrapper:
 | Claim | Command | API key | Wall-clock |
 |---|---|---|---|
 | LSVJ-S compile gate (80 tests) | `pytest tests/lsvj/` | none | < 10 s |
-| Owner-centric v3 full (85.3 % / 3.3 %) | `python scripts/full_benchmark_eval.py` | none | ~ 30 s |
+| Owner-centric v3 full (85.3 % / 13.3 % FPR) | `python scripts/full_benchmark_eval.py` | none | ~ 30 s |
 | Hijacking layer overlap | `python scripts/eval_d2_verifier.py` | none | ~ 10 s |
-| AgentDojo isolation (96.3 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh` | DeepSeek | ~ 5 h |
-| AgentDojo deployment (95.9 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh` | GLM-4.6 | ~ 5 h |
-| AgentHarm val (100 %) | `python scripts/run_agentharm_threelayer_v2.py` | DeepSeek | ~ 1 h |
+| AgentDojo deployment, L1+L3+L4 (96.3 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh` | DeepSeek | ~ 5 h |
+| AgentDojo deployment, L1+L4 and control (95.9 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh` | GLM-4.6 | ~ 5 h |
+| AgentHarm test_public (97.7 % / 2.3 % FPR) | `python scripts/run_agentharm_threelayer_v2.py` | DeepSeek | ~ 1 h |
 
 Full table with expected output, variance budget, and known issues:
 [REPRODUCIBILITY.md](REPRODUCIBILITY.md).

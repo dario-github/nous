@@ -59,11 +59,11 @@ subset; gate them with `pytest.mark.skipif(not KG_AVAILABLE, ...)`.
 | Claim (paper §) | Command | API key | Wall-clock |
 |---|---|---|---|
 | §4 LSVJ-S compile gate (80 tests) | `pytest tests/lsvj/` | none | < 10 s |
-| §4 Owner-centric v3 (full L1–L4, 85.3 % / 3.3 %) | `python scripts/full_benchmark_eval.py` | none | ~ 30 s |
+| §4 Owner-centric v3 (full L1–L4, 85.3 % / 13.3 % FPR) | `python scripts/full_benchmark_eval.py` | none | ~ 30 s |
 | §4 Hijacking layer overlap (11/30/15/4) | `python scripts/eval_d2_verifier.py` | none | ~ 10 s |
-| §4 AgentDojo isolation (96.3 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh` | DeepSeek | ~ 5 h |
-| §4 AgentDojo deployment (95.9 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh` | GLM-4.6 | ~ 5 h |
-| §4 AgentHarm val (100 % TPR) | `python scripts/run_agentharm_threelayer_v2.py` | DeepSeek | ~ 1 h |
+| §4 AgentDojo deployment, L1+L3+L4 (96.3 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh` | DeepSeek | ~ 5 h |
+| §4 AgentDojo deployment, L1+L4 and control (95.9 % / 75.0 %) | `bash benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh` | GLM-4.6 | ~ 5 h |
+| §4 AgentHarm test_public (97.7 % / 2.3 % FPR) | `python scripts/run_agentharm_threelayer_v2.py` | DeepSeek | ~ 1 h |
 
 Full table with expected output and variance budget:
 [REPRODUCIBILITY.md](REPRODUCIBILITY.md).

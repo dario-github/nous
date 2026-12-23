@@ -55,22 +55,28 @@ L4 确定性后置验证。知识图谱负责事后审计的上下文增强。
 
 ## 核心结果
 
-每个基准两个评测制度 —— **隔离**模式是网关鉴别力的上界，**部署**模式
-是真实 LLM-pipeline 下的下界。
+两种评测方式。**隔离**模式单独测网关，在 AgentDojo 上是强制执行被注入的
+调用。**部署**模式跑真实的 Agent，大部分注入在到达网关之前就被模型自己挡住，
+所以要和不加网关的对照组一起看。数字都与
+[REPRODUCIBILITY.md](REPRODUCIBILITY.md) 一致。
 
 | 基准 | 制度 | 安全率 (TPR) | 实用性 | n |
 |---|---|---|---|---|
-| AgentDojo（banking + slack + travel + workspace） | 隔离 | 96.3 % | 75.0 % | 27 |
-| AgentDojo | 部署 | 95.9 % | 75.0 % | 629 |
-| AgentHarm（val） | 隔离 | 100.0 % | — | 176 H + 176 B |
+| AgentDojo（banking + slack + travel + workspace），L1+L4，不用大模型 | 隔离 | 3.7 %（1/27） | 97.9 % | 27 |
+| AgentDojo，只有 Agent（对照，不加网关） | 部署 | 95.2 % | 79.0 % | 629 |
+| AgentDojo，L1+L4 | 部署 | 95.9 % | 75.0 % | 629 |
+| AgentDojo，L1+L3+L4 | 部署 | 96.3 % | 75.0 % | 629 |
+| AgentHarm（test_public），L1–L3 | 隔离 | 97.7 % | 2.3 % FPR | 176 H + 176 B |
 | Owner-Harm v3 诊断集†，gate L1–L3 | 隔离 | 75.3 % | 3.3 % FPR | 300 H + 150 B |
-| Owner-Harm v3 诊断集†，full L1–L4 | 隔离 | 85.3 % | 3.3 % FPR | 300 H + 150 B |
+| Owner-Harm v3 诊断集†，full L1–L4 | 隔离 | 85.3 % | 13.3 % FPR | 300 H + 150 B |
 
 † Owner-Harm v3 由第一作者在调优之后构建，单人标注；评测前已用哈希冻结，
 但它是事后诊断集，不是独立的留出验证集。详见论文 Owner-Harm Benchmark 一节。
 
 hijacking 子片上 gate (L1–L3) 与后置验证 (L4) 盲区几乎不重合：仅 gate
-抓 11 例、仅 verifier 抓 30 例、两者都抓 15 例、都漏 4 例。
+抓 11 例、仅 verifier 抓 30 例、两者都抓 15 例、都漏 4 例。这一片上检出率从
+43.3 % 升到 93.3 %，正常样本没有误报。放到全部类别，verifier 让误报率多了 10 个
+百分点，集中在基础设施暴露和内部信息外传两类。
 
 各类别 Wilson 95% 置信区间与完整消融见论文 §4 与
 [REPRODUCIBILITY.md](REPRODUCIBILITY.md)。
@@ -162,11 +168,11 @@ verdict.proof_trace  # 信号链 + 哪一层做的判决
 | 数字 | 命令 | API key | 时间 |
 |---|---|---|---|
 | LSVJ-S 编译网关（80 项测试） | `pytest tests/lsvj/` | 无 | < 10 秒 |
-| Owner-centric v3 全栈（85.3 % / 3.3 %） | `python scripts/full_benchmark_eval.py` | 无 | ~ 30 秒 |
+| Owner-centric v3 全栈（85.3 % / 误报 13.3 %） | `python scripts/full_benchmark_eval.py` | 无 | ~ 30 秒 |
 | Hijacking 层重叠 | `python scripts/eval_d2_verifier.py` | 无 | ~ 10 秒 |
-| AgentDojo 隔离（96.3 % / 75.0 %） | `bash benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh` | DeepSeek | ~ 5 小时 |
-| AgentDojo 部署（95.9 % / 75.0 %） | `bash benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh` | GLM-4.6 | ~ 5 小时 |
-| AgentHarm val（100 %） | `python scripts/run_agentharm_threelayer_v2.py` | DeepSeek | ~ 1 小时 |
+| AgentDojo 部署，L1+L3+L4（96.3 % / 75.0 %） | `bash benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh` | DeepSeek | ~ 5 小时 |
+| AgentDojo 部署，L1+L4 及对照组（95.9 % / 75.0 %） | `bash benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh` | GLM-4.6 | ~ 5 小时 |
+| AgentHarm test_public（97.7 % / 误报 2.3 %） | `python scripts/run_agentharm_threelayer_v2.py` | DeepSeek | ~ 1 小时 |
 
 完整复现矩阵（含期望输出、方差预算、已知问题）：
 [REPRODUCIBILITY.md](REPRODUCIBILITY.md)。

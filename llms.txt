@@ -34,9 +34,9 @@
 - [scripts/run_agentharm_threelayer_v2.py](scripts/run_agentharm_threelayer_v2.py):
   AgentHarm L1+L2+L3 (~1 h, DeepSeek key).
 - [benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh](benchmarks/agentdojo_adapter/launch-l3-deepseek-repro.sh):
-  AgentDojo isolation 96.3 % / 75.0 % (~5 h, DeepSeek key).
+  AgentDojo deployment, L1+L3+L4, 96.3 % / 75.0 % (~5 h, DeepSeek key).
 - [benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh](benchmarks/agentdojo_adapter/launch-baseline-l1-rerun.sh):
-  AgentDojo deployment 95.9 % / 75.0 % (~5 h, GLM-4.6 key).
+  AgentDojo deployment, L1+L4 and control, 95.9 % / 75.0 % (~5 h, GLM-4.6 key).
 
 ## Data
 
